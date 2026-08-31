@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use wre_core::store::Store;
 use wre_net::proxy::ProxySpec;
 
-pub use wre_net::emulate::{Claim, Fingerprint, Platform, Profile};
+pub use wre_net::emulate::{Claim, Fingerprint, Platform, Profile, is_firefox};
 pub use wre_net::http::{FetchRequest, FetchResponse};
-pub use wre_net::jar::{Cookie, Jar};
+pub use wre_net::jar::{Cookie, Jar, SetCookie, parse_set_cookie};
 pub use wre_net::proxy::ProxyScheme;
 
 use wre_net::http::{Client as HttpClient, ClientOptions};

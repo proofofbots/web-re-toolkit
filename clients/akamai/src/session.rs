@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use wre_behavior::stream::{Point, Shape, Stream};
-use wre_client::context::{Claim, FetchRequest, FetchResponse, Http, Jar};
+use wre_client::context::{Claim, FetchRequest, FetchResponse, Http, Jar, is_firefox};
 use wre_client::error::{ClientError, ClientResult};
 use wre_live::realm::RealmOptions;
 use wre_sandbox::machine;
@@ -109,6 +109,21 @@ pub const FORM: [(&str, &str); 9] = [
     ("upgrade-insecure-requests", "1"),
 ];
 
+pub const FIREFOX_FORM: [(&str, &str); 9] = [
+    (
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ),
+    ("content-type", "application/x-www-form-urlencoded"),
+    ("priority", "u=0, i"),
+    ("sec-fetch-dest", "document"),
+    ("sec-fetch-mode", "navigate"),
+    ("sec-fetch-site", "same-origin"),
+    ("sec-fetch-user", "?1"),
+    ("te", "trailers"),
+    ("upgrade-insecure-requests", "1"),
+];
+
 pub const FORM_ORDER: [&str; 19] = [
     "content-length",
     "cache-control",
@@ -131,6 +146,25 @@ pub const FORM_ORDER: [&str; 19] = [
     "priority",
 ];
 
+pub const FIREFOX_FORM_ORDER: [&str; 16] = [
+    "content-length",
+    "user-agent",
+    "accept",
+    "accept-language",
+    "accept-encoding",
+    "content-type",
+    "origin",
+    "referer",
+    "upgrade-insecure-requests",
+    "sec-fetch-dest",
+    "sec-fetch-mode",
+    "sec-fetch-site",
+    "sec-fetch-user",
+    "cookie",
+    "te",
+    "priority",
+];
+
 pub const XHR_ORDER: [&str; 16] = [
     "content-length",
     "sec-ch-ua-platform",
@@ -150,6 +184,27 @@ pub const XHR_ORDER: [&str; 16] = [
     "priority",
 ];
 
+/// The fixed header block a form navigation carries, and the wire order the
+/// request is sent in.
+///
+/// Everything that builds a request picks its plan here, so the block and the
+/// order it is sent in can never drift apart, and neither can drift from the
+/// browser family the fingerprint was chosen for. An XHR has no fixed block:
+/// each caller adds the headers its own path is responsible for.
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderPlan {
+    pub rows: &'static [(&'static str, &'static str)],
+    pub order: &'static [&'static str],
+}
+
+pub fn plan(user_agent: &str, form: bool) -> HeaderPlan {
+    match (form, is_firefox(user_agent)) {
+        (false, _) => HeaderPlan { rows: &[], order: &XHR_ORDER },
+        (true, true) => HeaderPlan { rows: &FIREFOX_FORM, order: &FIREFOX_FORM_ORDER },
+        (true, false) => HeaderPlan { rows: &FORM, order: &FORM_ORDER },
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub wait_ms: f64,
@@ -167,6 +222,7 @@ pub struct Settings {
     pub load_posts_ms: f64,
     pub warp: f64,
     pub typed: String,
+    pub typed_password: String,
 }
 
 impl Default for Settings {
@@ -187,6 +243,7 @@ impl Default for Settings {
             load_posts_ms: 4_000.0,
             warp: 16.0,
             typed: String::new(),
+            typed_password: String::new(),
         }
     }
 }
@@ -510,47 +567,65 @@ impl Wire {
             return Answer::default();
         }
 
+        // A form submit leaves the sandbox as a navigation, not an XHR, and the
+        // page it lands on is never parsed here, so the first hop is the answer.
+        let document = request.source == "document";
+        let plan = plan(&self.user_agent, document);
+
         let mut outgoing = FetchRequest {
             url: request.url.clone(),
             method: request.method.to_uppercase(),
             headers: Vec::new(),
             body: request.body.as_ref().map(|body| body.as_bytes().to_vec()),
             fingerprint: None,
-            order: XHR_ORDER.iter().map(|name| name.to_string()).collect(),
+            order: plan.order.iter().map(|name| name.to_string()).collect(),
+            redirects: if document { Some(0) } else { None },
         };
 
         let cross = !self.same_origin(&request.url);
 
         let mut headers: BTreeMap<String, String> = BTreeMap::from([
-            ("accept".to_string(), "*/*".to_string()),
             ("accept-encoding".to_string(), "gzip, deflate, br, zstd".to_string()),
             ("accept-language".to_string(), self.languages.clone()),
-            ("priority".to_string(), "u=1, i".to_string()),
-            ("sec-fetch-dest".to_string(), "empty".to_string()),
-            ("sec-fetch-mode".to_string(), "cors".to_string()),
-            (
-                "sec-fetch-site".to_string(),
-                if cross { "cross-site".to_string() } else { "same-origin".to_string() },
-            ),
             ("user-agent".to_string(), self.user_agent.clone()),
         ]);
 
-        if cross || outgoing.method != "GET" {
-            headers.insert("origin".to_string(), self.origin.clone());
+        for (name, value) in plan.rows {
+            headers.insert((*name).to_string(), (*value).to_string());
         }
 
-        headers.insert(
-            "referer".to_string(),
-            if cross { format!("{}/", self.origin) } else { self.referer.clone() },
-        );
+        if document {
+            // A sandboxed document has an opaque origin and carries no referrer.
+            headers.insert("origin".to_string(), "null".to_string());
+        } else {
+            headers.extend([
+                ("accept".to_string(), "*/*".to_string()),
+                ("priority".to_string(), "u=1, i".to_string()),
+                ("sec-fetch-dest".to_string(), "empty".to_string()),
+                ("sec-fetch-mode".to_string(), "cors".to_string()),
+                (
+                    "sec-fetch-site".to_string(),
+                    if cross { "cross-site".to_string() } else { "same-origin".to_string() },
+                ),
+            ]);
 
-        headers.extend(self.hints.iter().cloned());
+            if cross || outgoing.method != "GET" {
+                headers.insert("origin".to_string(), self.origin.clone());
+            }
+
+            headers.insert(
+                "referer".to_string(),
+                if cross { format!("{}/", self.origin) } else { self.referer.clone() },
+            );
+            headers.extend(self.hints.iter().cloned());
+        }
 
         for (name, value) in &request.headers {
             headers.insert(name.to_lowercase(), value.clone());
         }
 
-        let names: Vec<String> = XHR_ORDER
+        let names: Vec<String> = plan
+            .order
             .iter()
             .filter(|name| **name == "content-length" || **name == "cookie" || headers.contains_key(**name))
             .map(|name| name.to_string())
@@ -717,14 +792,20 @@ impl Session {
         self.browser.is_some()
     }
 
-    pub fn cookie_pairs(&self) -> Vec<(String, String)> {
-        let url = if self.page_url.is_empty() { "https://localhost/" } else { &self.page_url };
+    /// The jar as name and value pairs, in the order a browser would send them to
+    /// `url`.
+    pub fn cookie_pairs_at(&self, url: &str) -> Vec<(String, String)> {
+        let url = if url.is_empty() { "https://localhost/" } else { url };
 
         self.jar
             .matching(url)
             .into_iter()
             .map(|cookie| (cookie.name, cookie.value))
             .collect()
+    }
+
+    pub fn cookie_pairs(&self) -> Vec<(String, String)> {
+        self.cookie_pairs_at(&self.page_url)
     }
 
     pub fn cookies(&self) -> Summary {
@@ -1373,18 +1454,8 @@ impl Session {
         self.pump(self.settings.load_posts_ms, |session| session.landed() >= 2)?;
         self.spent("akamai:load-posts", began);
 
-        let browser = self
-            .browser
-            .as_mut()
-            .ok_or_else(|| ClientError::internal("the sandbox is not mounted"))?;
-
-        let failed = |error: wre_core::error::Error| {
-            ClientError::internal(format!("the sandbox stalled: {error}"))
-        };
-
-        browser
-            .fire("focus", json!({ "target": "window" }))
-            .map_err(failed)?;
+        self.focus_window()?;
+        self.fill_credentials(&typed)?;
 
         let start = Point::new((target.x - 128.0).max(12.0), (target.y - 52.0).max(12.0));
         let mut stream = Stream::new(seed, start, pointer_shape());
@@ -1406,11 +1477,46 @@ impl Session {
 
         browser
             .play_warped(stream.events(), warp)
-            .map_err(failed)?;
+            .map_err(|error| ClientError::internal(format!("the sandbox stalled: {error}")))?;
 
         let began = std::time::Instant::now();
         self.wait_for_posts(before + 1, self.settings.load_posts_ms)?;
         self.spent("akamai:input-post", began);
+        Ok(())
+    }
+
+    fn focus_window(&mut self) -> ClientResult<()> {
+        let browser = self
+            .browser
+            .as_mut()
+            .ok_or_else(|| ClientError::internal("the sandbox is not mounted"))?;
+
+        browser
+            .fire("focus", json!({ "target": "window" }))
+            .map_err(|error| ClientError::internal(format!("the sandbox stalled: {error}")))?;
+
+        Ok(())
+    }
+
+    /// Write the configured identity into the page's login fields before the
+    /// pointer stream clicks submit, so the form posts something a login page
+    /// would accept rather than an empty body.
+    fn fill_credentials(&mut self, email: &str) -> ClientResult<()> {
+        let email = json!(email);
+        let secret = json!(self.settings.typed_password);
+
+        self.eval(&format!(
+            r#"(function () {{
+  var email = {email};
+  var secret = {secret};
+  var mail = document.querySelector('input[name="email"], input[type="email"], input[name="username"]');
+  if (mail && email) mail.value = email;
+  var password = document.querySelector('input[name="password"], input[type="password"]');
+  if (password && secret) password.value = secret;
+  return true;
+}})()"#
+        ))?;
+
         Ok(())
     }
 
@@ -1515,13 +1621,7 @@ impl Session {
         self.requests()
             .iter()
             .filter(|request| !request.url.contains("/akam/"))
-            .filter(|request| {
-                request
-                    .body
-                    .as_deref()
-                    .map(sensor::looks_like_payload)
-                    .unwrap_or(false)
-            })
+            .filter(|request| request.body.as_deref().and_then(sensor::classify).is_some())
             .count()
     }
 
@@ -1607,7 +1707,6 @@ impl Session {
             .iter()
             .rev()
             .filter_map(|request| request.body.as_deref())
-            .filter(|body| sensor::looks_like_payload(body))
             .find_map(sensor::extract);
 
         if posted.is_some() {
@@ -1634,12 +1733,25 @@ impl Session {
                 request
                     .body
                     .as_deref()
-                    .map(sensor::looks_like_payload)
-                    .unwrap_or(false)
+                    .and_then(sensor::classify)
+                    .is_some_and(sensor::Payload::is_sensor)
             })
             .map(|request| request.url.clone());
 
         posted.or_else(|| Some(self.sensor_url.clone()).filter(|url| !url.is_empty()))
+    }
+
+    /// Every collection post the script itself made, sensor data and follow-up
+    /// bodies alike, so a host-side run can replay them as they were framed.
+    pub fn collection_requests(&self) -> Vec<Request> {
+        self.requests()
+            .into_iter()
+            .filter(|request| {
+                request.method.eq_ignore_ascii_case("POST")
+                    && !request.url.contains("/akam/")
+                    && request.body.as_deref().and_then(sensor::classify).is_some()
+            })
+            .collect()
     }
 
     pub fn post_payload(&mut self, payload: &str, endpoint: Option<&str>) -> ClientResult<Sent> {
@@ -1655,13 +1767,15 @@ impl Session {
             .map(|parsed| format!("{}://{}", parsed.scheme(), parsed.host_str().unwrap_or_default()))
             .unwrap_or_default();
 
-        let mut request = FetchRequest::post(url.clone(), sensor::wrap(payload).into_bytes())
+        let (body, content_type) = sensor::encode(payload);
+
+        let mut request = FetchRequest::post(url.clone(), body.into_bytes())
             .ordered(&XHR_ORDER)
             .header("accept", "*/*")
             .header("accept-encoding", "gzip, deflate, br, zstd")
             .header("accept-language", self.languages.clone())
             .header("priority", "u=1, i")
-            .header("content-type", "text/plain;charset=UTF-8")
+            .header("content-type", content_type)
             .header("origin", origin)
             .header("referer", self.page_url.clone())
             .header("sec-fetch-dest", "empty")
@@ -1779,6 +1893,7 @@ impl Session {
             body: request.body.as_ref().map(|body| body.as_bytes().to_vec()),
             fingerprint: None,
             order: XHR_ORDER.iter().map(|name| name.to_string()).collect(),
+            redirects: None,
         };
 
         let mut headers: BTreeMap<String, String> = BTreeMap::from([

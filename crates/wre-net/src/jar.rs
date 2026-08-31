@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 use wreq::cookie::{CookieStore, Cookies};
 use wreq::header::HeaderValue;
@@ -18,6 +19,61 @@ pub struct Cookie {
     pub path: String,
     pub secure: bool,
     pub http_only: bool,
+}
+
+/// The attributes one `Set-Cookie` response line declares.
+///
+/// [`Cookie`] is what the jar holds after it accepted a line. This is what the
+/// edge asked for, which is what a caller needs when a cookie was rejected and
+/// never made it into the jar at all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetCookie {
+    pub name: String,
+    pub domain: String,
+    pub path: String,
+    pub same_site: String,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
+/// Read one `Set-Cookie` line into the attributes it declares, or `None` when the
+/// line carries no `name=value` at all.
+pub fn parse_set_cookie(line: &str) -> Option<SetCookie> {
+    let mut parts = line.split(';');
+    let (name, _) = parts.next()?.trim().split_once('=')?;
+
+    let mut out = SetCookie { name: name.trim().to_string(), ..SetCookie::default() };
+
+    for part in parts {
+        let attribute = part.trim();
+
+        if attribute.eq_ignore_ascii_case("secure") {
+            out.secure = true;
+            continue;
+        }
+
+        if attribute.eq_ignore_ascii_case("httponly") {
+            out.http_only = true;
+            continue;
+        }
+
+        let Some((key, value)) = attribute.split_once('=') else {
+            continue;
+        };
+
+        let key = key.trim();
+        let value = value.trim().to_string();
+
+        if key.eq_ignore_ascii_case("domain") {
+            out.domain = value;
+        } else if key.eq_ignore_ascii_case("path") {
+            out.path = value;
+        } else if key.eq_ignore_ascii_case("samesite") {
+            out.same_site = value;
+        }
+    }
+
+    Some(out)
 }
 
 #[derive(Clone)]
@@ -282,6 +338,28 @@ mod tests {
         assert_eq!(jar.get("https://www.example.com/", "_abck").as_deref(), Some("abc~-1~x"));
         assert_eq!(jar.header("https://www.example.com/"), "_abck=abc~-1~x");
         assert!(jar.get("https://other.test/", "_abck").is_none());
+    }
+
+    #[test]
+    fn a_set_cookie_line_reads_out_the_attributes_it_declares() {
+        assert_eq!(
+            parse_set_cookie("_abck=abc~-1~x; Domain=.example.com; Path=/; SameSite=None; Secure; HttpOnly"),
+            Some(SetCookie {
+                name: "_abck".to_string(),
+                domain: ".example.com".to_string(),
+                path: "/".to_string(),
+                same_site: "None".to_string(),
+                secure: true,
+                http_only: true,
+            })
+        );
+
+        assert_eq!(
+            parse_set_cookie("bm_sz=plain"),
+            Some(SetCookie { name: "bm_sz".to_string(), ..SetCookie::default() })
+        );
+
+        assert_eq!(parse_set_cookie("not-a-cookie"), None);
     }
 
     #[test]

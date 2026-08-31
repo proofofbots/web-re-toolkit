@@ -48,6 +48,113 @@ fn ask(browser: &mut Browser, expression: &str) -> Value {
 }
 
 #[test]
+fn a_click_on_submit_posts_the_form_unless_the_page_cancels_it() {
+    let html = r#"<!doctype html><html><body>
+<form method="post" action="/login">
+<input type="hidden" name="token" value="secret">
+<input type="email" name="Username" value="a@b.test">
+<input type="password" name="Password" value="hunter2">
+<input type="checkbox" name="remember">
+<button type="submit" name="commit" value="Sign in">Sign in</button>
+</form></body></html>"#;
+
+    let page = Page::read("https://login.example.com/identity/user/login", html);
+    let recorder = Arc::new(Recorder::default());
+    let hooks = Hooks {
+        transport: Arc::clone(&recorder) as Arc<dyn Transport>,
+        cookies: Arc::new(Held::default()),
+    };
+    let mut browser = open(
+        &Profile::desktop_chrome(),
+        &page,
+        hooks,
+        RealmOptions::default(),
+    )
+    .expect("browser");
+
+    let spot = ask(
+        &mut browser,
+        "(function () { \
+           var box = document.querySelector('button').getBoundingClientRect(); \
+           return [box.left + box.width / 2, box.top + box.height / 2]; \
+         })()",
+    );
+    let at = json!({ "clientX": spot[0], "clientY": spot[1] });
+
+    browser.fire("click", at.clone()).unwrap();
+
+    let posted = recorder.seen.lock().unwrap().clone();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].method, "POST");
+    assert_eq!(posted[0].source, "document");
+    assert!(posted[0].url.ends_with("/login"), "{}", posted[0].url);
+
+    let body = posted[0].body.clone().unwrap_or_default();
+    assert!(body.contains("token=secret"), "{body}");
+    assert!(body.contains("Username=a%40b.test"), "{body}");
+    assert!(body.contains("commit=Sign%20in"), "the submitter is part of the entry list: {body}");
+    assert!(!body.contains("remember"), "an unchecked box is not sent: {body}");
+
+    // The control arm: a page that cancels the submit event sends nothing.
+    browser
+        .run(
+            "document.querySelector('form') \
+               .addEventListener('submit', function (event) { event.preventDefault(); });",
+            "test:cancel",
+        )
+        .unwrap();
+    browser.fire("click", at).unwrap();
+
+    assert_eq!(
+        recorder.seen.lock().unwrap().len(),
+        1,
+        "a cancelled submit still reached the transport"
+    );
+}
+
+#[test]
+fn a_sensor_script_past_the_html_cap_is_on_the_document() {
+    let html = format!(
+        "<!doctype html><html><head><title>x</title></head><body>{}<script src=\"/rWTdayjrz/X5BQn/lEAw/uauNSw3cE33VSV/DS92/Z1ACFiMM/CQ0B\"></script></body></html>",
+        "a".repeat(350_000)
+    );
+    let url = "https://www.eventim.de/rWTdayjrz/X5BQn/lEAw/uauNSw3cE33VSV/DS92/Z1ACFiMM/CQ0B";
+    let page = Page::read("https://www.eventim.de/", &html).running(url);
+    let mut browser = open(
+        &Profile::desktop_chrome(),
+        &page,
+        Hooks::default(),
+        RealmOptions::default(),
+    )
+    .expect("browser");
+
+    let found = ask(
+        &mut browser,
+        "(function () { \
+           var nodes = document.getElementsByTagName('script'); \
+           for (var i = 0; i < nodes.length; i++) { \
+             var src = nodes[i].src || ''; \
+             if (src.indexOf('CQ0B') !== -1) return src; \
+           } \
+           return ''; \
+         })()",
+    );
+    assert!(
+        found.as_str().unwrap_or_default().ends_with("/CQ0B"),
+        "{found}"
+    );
+
+    browser.running_script(url).unwrap();
+    assert_eq!(
+        ask(
+            &mut browser,
+            "document.currentScript && String(document.currentScript.src).indexOf('CQ0B') !== -1"
+        ),
+        json!(true)
+    );
+}
+
+#[test]
 fn the_document_carries_the_page_it_was_opened_with() {
     let mut browser = mounted();
 
@@ -297,17 +404,19 @@ fn a_post_from_the_page_reaches_the_transport_and_its_answer_comes_back() {
     browser
         .run(
             "var request = new XMLHttpRequest(); \
+             var states = []; \
+             request.onreadystatechange = function () { states.push(request.readyState); }; \
              request.open('POST', 'https://www.example.com/akam/13/abcdef'); \
              request.setRequestHeader('Content-Type', 'application/json'); \
              request.send(JSON.stringify({ sensor_data: '7a74G7m23Vrp' })); \
-             globalThis.answer = [request.status, request.responseText, request.readyState];",
+             globalThis.answer = [request.status, request.responseText, request.readyState, request.statusText, states];",
             "test:xhr",
         )
         .unwrap();
 
     assert_eq!(
         ask(&mut browser, "answer"),
-        json!([201, r#"{"success":true}"#, 4])
+        json!([201, r#"{"success":true}"#, 4, "Created", [1, 2, 3, 4]])
     );
 
     let seen = recorder.seen.lock().unwrap().clone();

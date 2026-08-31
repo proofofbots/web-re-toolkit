@@ -114,11 +114,18 @@ const SENSOR: &str = r##"
     request.setRequestHeader("Content-Type", "application/json");
     request.send(JSON.stringify({ sensor_data: payload() }));
     globalThis.posted = request.status;
+
+    var follow = new XMLHttpRequest();
+    follow.open("POST", location.origin + "/pWSY7c1/2ib/AKfr/hFDsQoTHmWt/YwEfMkyRK8Um/Y3g/cIdnhuansX");
+    follow.setRequestHeader("Content-Type", "application/json");
+    follow.send(JSON.stringify({ body: "sbsd-follow" }));
+    globalThis.followed = follow.status;
   }, 1200);
 })();
 "##;
 
 const SENSOR_PATH: &str = "/pWSY7c1/2ib/AKfr/hFDsQoTHmWt/YwEfMkyRK8Um/Y3g/AWJXAjJfBQ";
+const BODY_PATH: &str = "/pWSY7c1/2ib/AKfr/hFDsQoTHmWt/YwEfMkyRK8Um/Y3g/cIdnhuansX";
 
 fn page(origin: &str) -> String {
     format!(
@@ -267,6 +274,11 @@ fn answer(
             reply(&mut stream, "201 Created", "application/json", &cookies, r#"{"success":true}"#);
         }
 
+        ("POST", path) if path == BODY_PATH => {
+            posts.lock().unwrap().push(body.clone());
+            reply(&mut stream, "200 OK", "application/json", &[], r#"{"success":true}"#);
+        }
+
         ("GET", "/akam/13/4ebc0144") => {
             let script = "(function () { var request = new XMLHttpRequest(); \
                  request.open('POST', location.origin + '/akam/13/pixel_' + (77 ^ Number(bazadebezolkohpepadr)).toString(16)); \
@@ -398,6 +410,10 @@ fn the_client_runs_a_sensor_and_carries_the_session_it_produces() {
     let posts = edge.posts.lock().unwrap().clone();
     assert!(posts.len() >= 2, "{posts:?}");
     assert!(posts.iter().any(|body| body.contains("sensor_data")));
+    assert!(
+        posts.iter().any(|body| body.contains(r#""body":"sbsd-follow""#)),
+        "the second collection post was missing: {posts:?}"
+    );
     assert!(posts.iter().any(|body| body.starts_with("pixel:")), "the pixel client did not post");
 
     let answered = call(
@@ -411,6 +427,46 @@ fn the_client_runs_a_sensor_and_carries_the_session_it_produces() {
     assert_eq!(answered["refused"], false);
     assert_eq!(edge.served.load(Ordering::Relaxed), 1);
     assert_eq!(edge.telemetry.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn host_post_replays_a_body_collection_as_json() {
+    let edge = serve();
+    let url = format!("http://127.0.0.1:{}/login", edge.port);
+
+    let (mut client, descriptor) = client(json!({
+        "page_url": url,
+        "wait_ms": 4000,
+        "rounds": 2,
+        "seed": 42,
+        "live_xhr": false,
+        "pixel": false,
+    }));
+
+    let solved = call(&mut client, &descriptor, "solve", json!({}));
+    assert_eq!(solved["run"]["threw"], Value::Null);
+
+    let posts = edge.posts.lock().unwrap().clone();
+    assert!(
+        posts.iter().any(|body| body.contains("sensor_data")),
+        "sensor_data replay missing: {posts:?}"
+    );
+    assert!(
+        posts.iter().any(|body| body.contains("sbsd-follow")),
+        "body collection replay missing: {posts:?}"
+    );
+
+    let replayed: Vec<&Value> = solved["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|post| post["source"].as_str().unwrap_or_default().starts_with("replay:"))
+        .collect();
+    assert!(
+        replayed.iter().any(|post| post["url"].as_str().unwrap_or_default().ends_with(BODY_PATH)),
+        "{}",
+        solved["posts"]
+    );
 }
 
 #[test]
