@@ -161,20 +161,30 @@ impl Page {
             .map(|found| found.as_str().trim().to_string())
             .unwrap_or_default();
 
-        self.script_offsets = SCRIPT_TAG
+        let tags: Vec<(String, usize, usize)> = SCRIPT_TAG
             .captures_iter(html)
             .map(|found| {
-                let at = found.get(0).map_or(0, |part| part.start());
+                let tag = found.get(0);
                 let attributes = attributes(found.get(1).map_or("", |part| part.as_str()));
                 let src = match attributes.get("src") {
                     Some(src) => absolute(&base, src),
                     None => "[inline]".to_string(),
                 };
 
-                (src, at)
+                (src, tag.map_or(0, |part| part.start()), tag.map_or(0, |part| part.end()))
             })
             .collect();
 
+        // The html the sandbox parses is capped, but a script the page loads has to
+        // survive the cap or the document never declares it.
+        let sourced_end = tags
+            .iter()
+            .filter(|(src, _, _)| src != "[inline]")
+            .map(|(_, _, end)| *end)
+            .max()
+            .unwrap_or(0);
+
+        self.script_offsets = tags.into_iter().map(|(src, at, _)| (src, at)).collect();
         self.scripts = self.script_offsets.iter().map(|(src, _)| src.clone()).collect();
 
         self.inline_scripts = INLINE_SCRIPT
@@ -216,11 +226,7 @@ impl Page {
             })
             .collect();
 
-        self.html = if html.len() > self.html_limit && self.html_limit > 0 {
-            html[..self.html_limit].to_string()
-        } else {
-            html.to_string()
-        };
+        self.html = cap_html(html, self.html_limit, sourced_end);
     }
 
     pub fn with_referrer(mut self, referrer: impl Into<String>) -> Self {
@@ -332,6 +338,27 @@ fn attributes(text: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// Trim `html` to `limit` bytes, never cutting before `keep_to`, and close the
+/// document off so what is left still parses.
+fn cap_html(html: &str, limit: usize, keep_to: usize) -> String {
+    if limit == 0 || html.len() <= limit {
+        return html.to_string();
+    }
+
+    let mut at = limit.max(keep_to).min(html.len());
+    while at < html.len() && !html.is_char_boundary(at) {
+        at += 1;
+    }
+
+    if at == html.len() {
+        return html.to_string();
+    }
+
+    let mut out = html[..at].to_string();
+    out.push_str("</body></html>");
+    out
+}
+
 fn absolute(base: &str, href: &str) -> String {
     match Url::parse(base).and_then(|parsed| parsed.join(href)) {
         Ok(joined) => joined.to_string(),
@@ -395,6 +422,39 @@ mod tests {
 
         assert_eq!(page.fields.len(), 2);
         assert_eq!(page.fields_at_current_script(), 1);
+    }
+
+    #[test]
+    fn a_sensor_script_past_the_html_cap_still_lands_in_the_document() {
+        let sensor = r#"<script src="/rWTdayjrz/X5BQn/lEAw/uauNSw3cE33VSV/DS92/Z1ACFiMM/CQ0B"></script>"#;
+        let follow = r#"<script defer src="/rWTdayjrz/X5BQn/lEAw/rLuNSw3c/D1Z6/b3IMeFc5/LikY?v=8ea18caa-35d4-628a-adef-19aee1560210"></script>"#;
+        let html = format!(
+            "<!doctype html><html><head><title>x</title></head><body>{}{}{}</body></html>",
+            "a".repeat(350_000),
+            sensor,
+            follow
+        );
+
+        let page = Page::read("https://www.eventim.de/", &html);
+
+        assert!(page.html.contains("</body>"));
+        assert!(
+            page.html
+                .contains("/rWTdayjrz/X5BQn/lEAw/uauNSw3cE33VSV/DS92/Z1ACFiMM/CQ0B"),
+            "sensor src missing from sandbox html"
+        );
+        assert!(
+            page.html.contains("LikY?v=8ea18caa-35d4-628a-adef-19aee1560210"),
+            "second collection src missing from sandbox html"
+        );
+        assert!(
+            page
+                .scripts
+                .iter()
+                .any(|src| src.ends_with("/rWTdayjrz/X5BQn/lEAw/uauNSw3cE33VSV/DS92/Z1ACFiMM/CQ0B")),
+            "{:?}",
+            page.scripts
+        );
     }
 
     #[test]

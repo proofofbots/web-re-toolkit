@@ -1445,7 +1445,75 @@
     }, "HTMLAudioElement", HTMLMediaElement);
   }
 
-  HTMLFormElement.prototype.submit = function () {};
+  var FORM_HEADERS = {
+    "content-type": "application/x-www-form-urlencoded",
+    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "origin": "null",
+    "upgrade-insecure-requests": "1",
+    "sec-fetch-dest": "document",
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-user": "?1"
+  };
+
+  // True when clicking this control submits the form it belongs to.
+  function submits(node) {
+    var type = String(node.type || "").toLowerCase();
+
+    return node.localName === "button"
+      ? type !== "button" && type !== "reset"
+      : type === "submit" || type === "image";
+  }
+
+  // The entry list a form submits: every named control that is not a button,
+  // plus the button that submitted it, the way a browser builds it.
+  function formEntries(form, submitter) {
+    var fields = form.querySelectorAll("input, select, textarea, button");
+    var pairs = [];
+
+    for (var index = 0; index < fields.length; index += 1) {
+      var field = fields[index];
+      if (!field.name) continue;
+
+      var type = String(field.type || "").toLowerCase();
+      var button = field.localName === "button" || type === "submit" || type === "image"
+        || type === "button" || type === "reset";
+
+      if (button && field !== submitter) continue;
+      if ((type === "checkbox" || type === "radio") && !field.checked) continue;
+
+      pairs.push(encodeURIComponent(field.name) + "=" + encodeURIComponent(field.value || ""));
+    }
+
+    return pairs.join("&");
+  }
+
+  function submitForm(form, submitter) {
+    var method = String(form.getAttribute("method") || "GET").toUpperCase();
+    var body = formEntries(form, submitter);
+
+    credit(hostRequest({
+      method: method,
+      url: resolveUrl(form.getAttribute("action") || location.href, location.href),
+      headers: FORM_HEADERS,
+      body: method === "GET" ? null : body,
+      at: now(),
+      source: "document"
+    }));
+  }
+
+  HTMLFormElement.prototype.submit = function () {
+    submitForm(this, null);
+  };
+
+  HTMLFormElement.prototype.requestSubmit = function (submitter) {
+    var by = submitter && submits(submitter) ? submitter : null;
+    var asked = new Event("submit", { bubbles: true, cancelable: true });
+    asked.submitter = by;
+
+    if (this.dispatchEvent(asked)) submitForm(this, by);
+  };
+
   HTMLFormElement.prototype.reset = function () {};
 
   HTMLInputElement.prototype.select = function () {};
@@ -2119,6 +2187,8 @@
   XMLHttpRequest.DONE = 4;
   XMLHttpRequest.prototype.UNSENT = 0;
   XMLHttpRequest.prototype.OPENED = 1;
+  XMLHttpRequest.prototype.HEADERS_RECEIVED = 2;
+  XMLHttpRequest.prototype.LOADING = 3;
   XMLHttpRequest.prototype.DONE = 4;
 
   XMLHttpRequest.prototype.open = function (method, url, async) {
@@ -2163,6 +2233,8 @@
     return { body: String(body) };
   }
 
+  var STATUS_TEXT = { 200: "OK", 201: "Created" };
+
   XMLHttpRequest.prototype.send = function (body) {
     requestCount += 1;
 
@@ -2177,12 +2249,18 @@
     var deliver = function (answer) {
       request.__answer = answer;
       request.status = answer.status;
-      request.statusText = answer.status === 200 ? "OK" : "";
+      request.statusText = STATUS_TEXT[answer.status] || "";
+      request.responseURL = request.__url || "";
+
+      request.readyState = 2;
+      request.dispatchEvent(new Event("readystatechange"));
+
       request.responseText = answer.body;
       request.response = request.responseType === "json" ? safeParse(answer.body) : answer.body;
-      request.responseURL = request.__url || "";
-      request.readyState = 4;
 
+      request.readyState = 3;
+      request.dispatchEvent(new Event("readystatechange"));
+      request.readyState = 4;
       request.dispatchEvent(new Event("readystatechange"));
       request.dispatchEvent(new ProgressEvent("load"));
       request.dispatchEvent(new ProgressEvent("loadend"));
@@ -5022,7 +5100,18 @@
     globalThis.dispatchEvent(made);
 
     if (type === "keypress") applyTyping(made, target);
+    if (type === "click") applySubmit(made, target);
     return true;
+  }
+
+  // Implicit submission: clicking a submit control asks its form to submit, which
+  // the page can still cancel from either the click or the submit handler.
+  function applySubmit(event, target) {
+    if (event.defaultPrevented || !target || target === globalThis) return;
+    if (!submits(target)) return;
+
+    var form = target.form || (target.closest && target.closest("form"));
+    if (form) form.requestSubmit(target);
   }
 
   function keyDetail(options) {

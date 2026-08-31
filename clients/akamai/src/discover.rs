@@ -21,7 +21,7 @@ static CHALLENGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static SEGMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,24}$").expect("segment pattern"));
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,64}$").expect("segment pattern"));
 
 const MARK: &str = "aeiouy13579";
 
@@ -354,5 +354,32 @@ mod tests {
 
         assert!(surface.challenge_page);
         assert!(!surface.is_protected());
+    }
+
+    #[test]
+    fn eventim_obfuscated_path_with_a_27_char_segment_is_the_sensor() {
+        let html = r#"
+<html><head>
+<script src="/akam/13/334dc7ea"></script>
+<script src="/3PNuxeTv-7Er-OkJZQeZ2anaH-E/DYf3rVYzubX34L3b/SAsPOw/J0/MAZlIVMUAB"></script>
+<script src="/3PNuxeTv-7Er-OkJZQeZ2anaH-E/Qwf3rVYzub/ZTkTOw/LX/cIdnhuansX"></script>
+</head></html>
+"#;
+        let surface = discover(html, "https://www.eventim.de/");
+        let sensor = surface.sensor.expect("sensor");
+
+        assert_eq!(sensor.kind, Kind::Obfuscated);
+        assert!(
+            sensor
+                .url
+                .ends_with("/3PNuxeTv-7Er-OkJZQeZ2anaH-E/DYf3rVYzubX34L3b/SAsPOw/J0/MAZlIVMUAB")
+        );
+
+        let obfuscated: Vec<_> = surface
+            .scripts
+            .iter()
+            .filter(|script| script.kind == Kind::Obfuscated)
+            .collect();
+        assert_eq!(obfuscated.len(), 2, "{obfuscated:?}");
     }
 }

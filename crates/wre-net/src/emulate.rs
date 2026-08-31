@@ -261,6 +261,15 @@ fn platform_of(agent: &str) -> Platform {
     }
 }
 
+/// True when this user agent is a Gecko build.
+///
+/// Firefox sends a different header block, in a different order, than a Chromium
+/// one, so anything shaping headers has to agree with the family the fingerprint
+/// was picked from.
+pub fn is_firefox(agent: &str) -> bool {
+    family_of(agent, platform_of(agent)).is_some_and(|family| family.starts_with("firefox"))
+}
+
 fn family_of(agent: &str, platform: Platform) -> Option<&'static str> {
     if agent.starts_with("okhttp/") {
         return Some("okhttp");

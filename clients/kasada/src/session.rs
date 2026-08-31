@@ -269,6 +269,7 @@ impl Transport for Live {
             body,
             fingerprint: None,
             order: Vec::new(),
+            redirects: None,
         };
 
         let answer = match self.http.fetch(outgoing) {

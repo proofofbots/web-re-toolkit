@@ -194,6 +194,14 @@ impl Client {
 
         builder = builder.headers(header_map(&request.headers)?);
 
+        if let Some(redirects) = request.redirects {
+            builder = builder.redirect(if redirects == 0 {
+                wreq::redirect::Policy::none()
+            } else {
+                wreq::redirect::Policy::limited(redirects)
+            });
+        }
+
         if !request.order.is_empty() {
             let mut order = OrigHeaderMap::with_capacity(request.order.len());
             for name in &request.order {
@@ -266,6 +274,8 @@ pub struct FetchRequest {
     pub fingerprint: Option<Fingerprint>,
     #[serde(default)]
     pub order: Vec<String>,
+    #[serde(default)]
+    pub redirects: Option<usize>,
 }
 
 fn get_method() -> String {
