@@ -10,7 +10,7 @@
   <b><a href="https://proofofbots.github.io/web-re-toolkit/packages/">Install the client</a></b> ·
   <b><a href="https://proofofbots.github.io/web-re-toolkit/guides/akamai/">How it works</a></b> ·
   <a href="https://proofofbots.github.io/web-re-toolkit/">Docs</a> ·
-  <a href="https://discord.gg/nbBePnsa9">Discord</a>
+  <a href="https://discord.gg/PQQUNm7CJa">Discord</a>
 </p>
 
 ---
@@ -46,7 +46,7 @@ Everything target-specific lives in one manifest. Everything else is shared libr
 
 Documentation: https://proofofbots.github.io/web-re-toolkit/
 
-Discord: https://discord.gg/nbBePnsa9
+Discord: https://discord.gg/PQQUNm7CJa
 
 ## Install
 
