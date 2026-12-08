@@ -13,6 +13,8 @@
   <a href="https://discord.gg/PQQUNm7CJa">Discord</a>
 </p>
 
+# Check out the new CloudFlare captcha/challenge/anti-bot solver: [github.com/proofofbots/cloudflare-challenge-solver](https://github.com/proofofbots/cloudflare-challenge-solver)
+
 ---
 
 | | |
