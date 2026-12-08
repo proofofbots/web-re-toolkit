@@ -19,7 +19,7 @@ export default defineConfig({
 				{
 					icon: 'discord',
 					label: 'Discord',
-					href: 'https://discord.gg/nbBePnsa9',
+					href: 'https://discord.gg/PQQUNm7CJa',
 				},
 			],
 			editLink: {
